@@ -1,0 +1,130 @@
+# 🔥 O(Yeah) - your DSA agent crew
+
+**A multi-agent tutor for Data Structures & Algorithms, built with LangGraph.**
+A supervisor agent sends every question to the right specialist: a **tutor** that explains and *animates* algorithms, a **coach** that tracks your LeetCode / GFG practice, and a **quiz maker** that checks if you really understood.
+
+<p align="center">
+  <img src="docs/dijkstra.gif" width="70%" alt="Dijkstra visualization">
+</p>
+
+---
+
+## ✨ Features
+
+- 🧭 **Supervisor routing**: one LLM decides which agent should answer, and can chain them ("explain DFS **and** quiz me")
+- 🎞️ **15 animated algorithms**: every step drawn as a GIF, on sample data or **your own input**
+- 🏋️ **Practice coach**: 190 problems in 19 DSA patterns (10 per pattern, easy → hard), with progress tracking
+- 🧠 **Two kinds of memory**: the chat remembers the conversation; your solved problems are saved forever in SQLite
+- 📝 **Quiz maker**: multiple-choice questions on whatever you just learned
+- 🛡️ **Teaches edge cases**: detects cycles in topological sort, warns when Dijkstra meets negative weights
+- 🖥️ **Streamlit web app**: chat, inline animations, a clickable problem tracker, and live progress
+
+## 🏗️ Architecture
+
+```mermaid
+flowchart TD
+    S([Student]) --> SUP{Supervisor}
+    SUP -->|explain / visualize| T[Tutor]
+    SUP -->|solved / progress / what next| C[Coach]
+    SUP -->|quiz me| Q[Quiz maker]
+    T --> SUP
+    C --> SUP
+    Q --> SUP
+    SUP -->|done| A([Answer])
+    T -.tools.-> V[("viz - 15 algorithm animations")]
+    C -.tools.-> DB[("progress.db (SQLite)")]
+```
+
+- The **supervisor** uses *structured output* (`{next, reason}`) to pick the next agent. Its key rules (step limit, "never call the same agent twice in a row") are enforced **in code**, not only in the prompt.
+- **Tutor** and **coach** are each their own LangGraph agent (LLM + tools loop), plugged into the main graph as nodes.
+- Each worker gets a **clean copy** of the chat and returns only its final answer, so the agents don't confuse each other.
+
+## 🎞️ Algorithms you can visualize
+
+| Graphs | Sorting | Searching |
+|---|---|---|
+| BFS, DFS | Bubble, Selection, Insertion | Linear search |
+| Dijkstra, Bellman-Ford | Merge sort | Binary search |
+| Prim, Kruskal | Quick sort | |
+| Topological sort (Kahn) | Heap sort | |
+
+<p align="center">
+  <img src="docs/quick_sort.gif" width="48%" alt="Quick sort">
+  <img src="docs/topological_sort.gif" width="48%" alt="Topological sort">
+</p>
+
+## 🏋️ Practice tracking
+
+19 patterns × 10 problems: Arrays & Hashing, Two Pointers, Sliding Window, Prefix Sum, Binary Search, Stacks, Linked Lists, Trees, BST, Heaps, Backtracking, Graphs (BFS/DFS, Topological Sort & Union-Find, Shortest Paths & MST), DP 1D, DP 2D & Knapsack, Greedy & Intervals, Tries, Bit Manipulation.
+
+Tell the coach *"I solved Two Sum and Number of Islands"* (typos are fine), or click the status in the tracker page.
+
+<p align="center">
+  <img src="docs/progress_chart.png" width="70%" alt="Progress chart">
+</p>
+<p align="center">
+  <img src="docs/app_tracker.png" width="80%" alt="Problem tracker">
+</p>
+
+## 🚀 Quick start
+
+```bash
+git clone https://github.com/svasandani4-source/oyeah.git
+cd oyeah
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+Get a **free** API key at [console.groq.com](https://console.groq.com) and put it in a `.env` file:
+
+```
+GROQ_API_KEY=gsk_your_key_here
+```
+
+Run the web app:
+
+```bash
+streamlit run app.py
+```
+
+Or the terminal version: `python step3_coach_crew.py`
+
+> Other models work too: set `MODEL`, e.g. `MODEL=anthropic:claude-sonnet-5-5` (with `pip install langchain-anthropic` and your own API key).
+
+## 💬 Try asking
+
+```
+I want to start graphs
+Visualize Dijkstra from A to F
+Show binary search for 23 in 4, 8, 15, 16, 23, 42
+Visualize topological sort for A->B, B->C, C->A
+Explain DFS simply and then quiz me
+I solved Two Sum, Valid Anagram and Number of Islands
+What should I practice next?
+Draw my progress chart
+```
+
+## 📁 Project structure
+
+```
+app.py                 Streamlit web app (chat + problem tracker)
+step1_single_agent.py  Step 1: one agent + tools (the tutor)
+step2_supervisor.py    Step 2: supervisor + tutor + quiz maker
+step3_coach_crew.py    Step 3: + coach with long-term memory (full crew)
+coach.py               Coach agent and its 5 tools
+progress_db.py         SQLite memory: problems, progress, history, chart
+problem_bank.py        190 problems in 19 patterns (edit freely)
+viz/                   Step-by-step drawings for 15 algorithms
+```
+
+The project was built **step by step**, so each `stepN_*.py` file is a working checkpoint. That makes it easy to follow how a single agent grows into a multi-agent system.
+
+## 🛠️ Tech stack
+
+LangGraph · LangChain · Groq (gpt-oss-120b) · SQLite · Streamlit · NetworkX · Matplotlib
+
+## 🗺️ Roadmap
+
+- [ ] Human-in-the-loop: hand a confused student over to the teacher with `interrupt()`
+- [ ] More visualizations: trees, tries, dynamic programming tables
+- [ ] Streaks and spaced repetition for the "revisit" problems
