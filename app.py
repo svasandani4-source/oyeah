@@ -1,0 +1,262 @@
+"""
+O(Yeah) - your DSA agent crew. Step 4: Streamlit web app
+
+Run:
+  pip install streamlit
+  streamlit run app.py
+Opens http://localhost:8501 in your browser.
+"""
+import base64
+import os
+import re
+import shutil
+import uuid
+
+import streamlit as st
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
+st.set_page_config(page_title="O(Yeah) - your DSA crew", page_icon="🔥", layout="wide")
+
+import progress_db as db  # noqa: E402  (after set_page_config)
+from problem_bank import TOPICS  # noqa: E402
+
+AGENTS = {
+    "tutor": ("🧑‍🏫", "Tutor"),
+    "coach": ("🏋️", "Coach"),
+    "quiz_maker": ("📝", "Quiz maker"),
+}
+IMAGE_RE = re.compile(r"Saved (animation|chart|final picture): (\S+)")
+
+
+# ---------------------------------------------------------------------------
+# The crew (built once, then cached)
+# ---------------------------------------------------------------------------
+@st.cache_resource(show_spinner="Starting the agents...")
+def get_crew(model, _key_hint):
+    from langchain.chat_models import init_chat_model
+    from step3_coach_crew import build_crew
+    llm = init_chat_model(model, temperature=0)
+    return build_crew(llm)
+
+
+def images_from(text):
+    """Find picture paths in a tool result. Prefer the GIF animation over the final PNG."""
+    found = IMAGE_RE.findall(text)
+    gifs = [p for kind, p in found if kind == "animation"]
+    charts = [p for kind, p in found if kind == "chart"]
+    keep = []
+    for p in gifs + charts:  # copy, so a later run of the same algorithm can't overwrite it
+        if os.path.exists(p):
+            os.makedirs("outputs/chat", exist_ok=True)
+            copy = os.path.join("outputs/chat", f"{uuid.uuid4().hex[:8]}_{os.path.basename(p)}")
+            shutil.copy(p, copy)
+            keep.append(copy)
+    return keep
+
+
+def show_image(path):
+    """GIFs are embedded as HTML so they always ANIMATE (st.image with a width freezes them)."""
+    if not os.path.exists(path):
+        st.caption(f"(picture {path} was deleted)")
+    elif path.endswith(".gif"):
+        data = base64.b64encode(open(path, "rb").read()).decode()
+        st.markdown(f'<img src="data:image/gif;base64,{data}" '
+                    f'style="width:100%; max-width:820px; border-radius:8px">', unsafe_allow_html=True)
+    else:
+        st.image(path, width=820)
+
+
+def short(args):
+    return ", ".join(f"{k}={v!r}" for k, v in args.items() if v not in ("", None)) or ""
+
+
+# ---------------------------------------------------------------------------
+# Session state (survives Streamlit reruns)
+# ---------------------------------------------------------------------------
+if "thread_id" not in st.session_state:
+    st.session_state.thread_id = str(uuid.uuid4())
+if "chat" not in st.session_state:
+    st.session_state.chat = []  # {"role", "agent", "content", "images", "steps"}
+
+
+# ---------------------------------------------------------------------------
+# Sidebar: settings + progress
+# ---------------------------------------------------------------------------
+with st.sidebar:
+    st.title("🔥 O(Yeah)")
+    st.caption("Your DSA agent crew: tutor · coach · quiz maker")
+    page = st.radio("Page", ["💬 Chat", "📋 Problem tracker"], label_visibility="collapsed")
+
+    if not os.getenv("GROQ_API_KEY"):
+        key = st.text_input("Groq API key", type="password", help="Or put GROQ_API_KEY in a .env file")
+        if key:
+            os.environ["GROQ_API_KEY"] = key
+    model = st.text_input("Model", os.getenv("MODEL", "groq:openai/gpt-oss-120b"))
+
+    st.divider()
+    summary = db.summary()
+    solved = sum(v["solved"] for v in summary.values())
+    total = sum(v["total"] for v in summary.values())
+    st.metric("Problems solved", f"{solved} / {total}")
+    st.progress(solved / total if total else 0.0)
+    started = {t: v for t, v in summary.items() if v["solved"] or v["attempted"] or v["revisit"]}
+    for t, v in started.items():
+        st.caption(f"{t}: {v['solved']}/{v['total']}")
+        st.progress(v["solved"] / v["total"])
+
+    st.divider()
+    if st.button("🗑️ New conversation", width="stretch"):
+        st.session_state.thread_id = str(uuid.uuid4())
+        st.session_state.chat = []
+        st.rerun()
+
+
+# ---------------------------------------------------------------------------
+# Page 1: chat
+# ---------------------------------------------------------------------------
+def render_message(m):
+    if m["role"] == "user":
+        with st.chat_message("user"):
+            st.markdown(m["content"])
+        return
+    icon, name = AGENTS.get(m["agent"], ("🤖", m["agent"]))
+    with st.chat_message("assistant", avatar=icon):
+        st.caption(name)
+        if m.get("steps"):
+            with st.expander(f"🔍 How the crew worked ({len(m['steps'])} steps)"):
+                st.markdown("<br>".join(m["steps"]), unsafe_allow_html=True)
+        st.markdown(m["content"])
+        for path in m.get("images", []):
+            show_image(path)
+
+
+def run_crew(question):
+    from langchain_core.messages import HumanMessage
+
+    crew = get_crew(model, bool(os.getenv("GROQ_API_KEY")))
+    config = {"configurable": {"thread_id": st.session_state.thread_id}}
+    inputs = {"messages": [HumanMessage(question)], "turn_steps": 0}
+    answers, images, steps = [], {}, []
+
+    with st.status("The crew is working...", expanded=True) as status:
+        for namespace, update in crew.stream(inputs, config, stream_mode="updates", subgraphs=True):
+            for node, data in update.items():
+                if not namespace:  # top-level graph
+                    if node == "supervisor":
+                        line = f"🧭 **Supervisor** → `{data['next']}` — {data['reason']}"
+                    elif node in AGENTS:
+                        answers.append((node, data["messages"][-1].content))
+                        continue
+                    else:
+                        continue
+                else:  # inside an agent (tutor / coach)
+                    agent = namespace[0].split(":")[0]
+                    msg = data["messages"][-1]
+                    if node == "tools":
+                        text = msg.content if isinstance(msg.content, str) else str(msg.content)
+                        images.setdefault(agent, []).extend(images_from(text))
+                        line = f"&nbsp;&nbsp;&nbsp;🔧 `{msg.name}` → {text.splitlines()[0][:120]}"
+                    elif msg.tool_calls:
+                        line = "&nbsp;&nbsp;&nbsp;" + "<br>".join(
+                            f"{AGENTS.get(agent, ('🤖',))[0]} {agent} calls `{c['name']}({short(c['args'])})`"
+                            for c in msg.tool_calls)
+                    else:
+                        continue
+                steps.append(line)
+                st.markdown(line, unsafe_allow_html=True)
+        status.update(label=f"Done - {len(steps)} steps", state="complete", expanded=False)
+
+    for i, (agent, text) in enumerate(answers):
+        st.session_state.chat.append(dict(role="assistant", agent=agent, content=text,
+                                          images=images.pop(agent, []),
+                                          steps=steps if i == 0 else []))
+
+
+def chat_page():
+    st.header("💬 Ask the crew")
+    if not st.session_state.chat:
+        st.info("Try: **Visualize Dijkstra from A to F** · **Explain BFS and quiz me** · "
+                "**I solved Two Sum and Valid Anagram** · **What should I practice next?** · "
+                "**Draw my progress chart**")
+    for m in st.session_state.chat:
+        render_message(m)
+
+    question = st.chat_input("Ask about an algorithm, or tell the coach what you solved...")
+    if question:
+        if not os.getenv("GROQ_API_KEY") and model.startswith("groq:"):
+            st.error("Please enter your Groq API key in the sidebar first.")
+            return
+        st.session_state.chat.append(dict(role="user", content=question))
+        render_message(st.session_state.chat[-1])
+        try:
+            run_crew(question)
+        except Exception as err:  # rate limits, wrong model name, network...
+            st.error(f"{type(err).__name__}: {err}")
+            return
+        st.rerun()  # redraw: new answers + updated progress in the sidebar
+
+
+# ---------------------------------------------------------------------------
+# Page 2: problem tracker (click instead of typing)
+# ---------------------------------------------------------------------------
+STATUS_LABEL = {None: "⬜ not done", "solved": "✅ solved", "attempted": "🟠 attempted", "revisit": "🔁 revisit"}
+LABEL_STATUS = {label: status for status, label in STATUS_LABEL.items()}
+
+
+def tracker_page():
+    import pandas as pd
+
+    st.header("📋 Problem tracker")
+    st.caption("Change the status in the table - it is saved to progress.db right away.")
+    c1, c2 = st.columns([3, 1])
+    topic_filter = c1.selectbox("Topic", ["All topics"] + list(summary))
+    if c2.button("📊 Draw progress chart", width="stretch"):
+        show_image(db.chart())
+
+    topics = list(summary) if topic_filter == "All topics" else [topic_filter]
+    for topic in topics:
+        v = summary[topic]
+        rows = db.problems(topic)
+        with st.expander(f"{'✅' if v['solved'] == v['total'] else '📁'} {topic} - "
+                         f"{v['solved']}/{v['total']} solved",
+                         expanded=len(topics) == 1 or st.session_state.get("open_topic") == topic):
+            df = pd.DataFrame([{
+                "Status": STATUS_LABEL[r["status"]],
+                "Problem": r["title"],
+                "Level": r["difficulty"],
+                "Site": r["platform"],
+                "Link": r["url"],
+                "Notes": r["notes"] or "",
+            } for r in rows])
+            edited = st.data_editor(
+                df, key=f"tbl_{topic}", hide_index=True, width="stretch",
+                disabled=["Problem", "Level", "Site", "Link"],
+                column_config={
+                    "Status": st.column_config.SelectboxColumn(options=list(LABEL_STATUS), required=True,
+                                                                width="small"),
+                    "Link": st.column_config.LinkColumn(display_text="open"),
+                    "Notes": st.column_config.TextColumn(width="medium"),
+                })
+            changed = False
+            for (_, old), (_, new), r in zip(df.iterrows(), edited.iterrows(), rows):
+                if old["Status"] != new["Status"] or old["Notes"] != new["Notes"]:
+                    status = LABEL_STATUS.get(new["Status"])
+                    if status:
+                        db.mark(r["title"], status, new["Notes"] or "", topic)
+                    else:
+                        db.unmark(r["title"])
+                    changed = True
+            if changed:
+                st.session_state.open_topic = topic  # keep this topic open after saving
+                st.rerun()
+
+
+if page.startswith("💬"):
+    chat_page()
+else:
+    tracker_page()
