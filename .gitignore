@@ -4,3 +4,4 @@ venv/
 __pycache__/
 outputs/
 progress.db
+demo_brain.db
