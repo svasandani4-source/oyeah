@@ -90,7 +90,7 @@ if "chat" not in st.session_state:
 with st.sidebar:
     st.title("🔥 O(Yeah)")
     st.caption("Your DSA agent crew: tutor · coach · quiz maker")
-    page = st.radio("Page", ["💬 Chat", "📋 Problem tracker"], label_visibility="collapsed")
+    page = st.radio("Page", ["💬 Chat", "🌳 Skill tree", "📋 Problem tracker"], label_visibility="collapsed")
 
     if not os.getenv("GROQ_API_KEY"):
         key = st.text_input("Groq API key", type="password", help="Or put GROQ_API_KEY in a .env file")
@@ -256,7 +256,69 @@ def tracker_page():
                 st.rerun()
 
 
+# ---------------------------------------------------------------------------
+# Page 3: skill tree (the shared brain)
+# ---------------------------------------------------------------------------
+STATUS_BADGE = {"mastered": "🟢 mastered", "learning": "🔵 learning", "ready": "🟡 ready", "locked": "⚪ locked"}
+
+
+def skill_tree_page():
+    import pandas as pd
+    import brain
+    from skill_tree import CONCEPTS
+
+    st.header("🌳 Skill tree - the crew's shared brain")
+    st.caption("Mastery = practice (solved problems) + quiz results. A concept unlocks when all its "
+               f"prerequisites reach {brain.UNLOCK_AT:.0%}. All agents read and write this.")
+    goal = st.selectbox("🎯 Show my learning path to...", ["-"] + brain.topo_order())
+    path = brain.learning_path(goal) if goal != "-" else None
+    if path:
+        st.success("**Your path:** " + " → ".join(path))
+    st.image(brain.draw_skill_tree(highlight_path=path))  # full width, it has many nodes
+
+    tree = brain.skill_tree()
+    c1, c2 = st.columns(2)
+    with c1:
+        st.subheader("🎯 Learn next")
+        for c in brain.next_concepts(5):
+            st.markdown(f"- **{c}** - {tree[c]['mastery']:.0%} ({tree[c]['status']})")
+    with c2:
+        st.subheader("🐞 Open misconceptions")
+        mis = brain.misconceptions()
+        if not mis:
+            st.caption("None - the quiz maker writes them here when you answer wrong.")
+        for m in mis:
+            a, b = st.columns([5, 1])
+            a.markdown(f"**{m['concept']}**: {m['text']}  \n<small>seen {m['count']}x · from {m['source']}</small>",
+                       unsafe_allow_html=True)
+            if b.button("fixed", key=f"fix_{m['id']}"):
+                brain.resolve_misconception(m["id"], agent="student")
+                st.rerun()
+
+    st.subheader("📊 All concepts")
+    st.dataframe(pd.DataFrame([{
+        "Concept": c,
+        "Status": STATUS_BADGE[v["status"]],
+        "Mastery": round(100 * v["mastery"]),
+        "Practice": round(100 * v["practice"]) if v["practice"] is not None else None,
+        "Quiz answers": v["quiz_attempts"],
+        "Needs first": ", ".join(CONCEPTS[c][0]) or "-",
+    } for c, v in tree.items()]), hide_index=True, width="stretch", column_config={
+        "Mastery": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d%%"),
+        "Practice": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d%%"),
+    })
+
+    log = brain.recent_log(10)
+    if log:
+        st.subheader("📓 Learning log")
+        for e in log:
+            st.caption(f"{e['at'].replace('T', ' ')} · **{e['agent']}** · {e['kind']} · "
+                       f"{e['concept'] or ''} {('- ' + e['detail']) if e['detail'] else ''}")
+
+
 if page.startswith("💬"):
     chat_page()
+elif page.startswith("🌳"):
+    skill_tree_page()
 else:
     tracker_page()

@@ -15,6 +15,7 @@ A supervisor agent sends every question to the right specialist: a **tutor** tha
 - 🎞️ **15 animated algorithms**: every step drawn as a GIF, on sample data or **your own input**
 - 🏋️ **Practice coach**: 190 problems in 19 DSA patterns (10 per pattern, easy → hard), with progress tracking
 - 🧠 **Two kinds of memory**: the chat remembers the conversation; your solved problems are saved forever in SQLite
+- 🌳 **Shared brain (blackboard architecture)**: one student model that every agent reads and writes - a **skill tree** of 25 concepts with mastery scores, a **misconception notebook** ("thinks Dijkstra works with negative weights") and a **learning log**. Concepts unlock with **topological sort** over their prerequisites - the app uses DSA to teach DSA
 - 📝 **Quiz maker**: multiple-choice questions on whatever you just learned
 - 🛡️ **Teaches edge cases**: detects cycles in topological sort, warns when Dijkstra meets negative weights
 - 🖥️ **Streamlit web app**: chat, inline animations, a clickable problem tracker, and live progress
@@ -51,6 +52,12 @@ flowchart TD
 <p align="center">
   <img src="docs/quick_sort.gif" width="48%" alt="Quick sort">
   <img src="docs/topological_sort.gif" width="48%" alt="Topological sort">
+</p>
+
+## 🌳 The shared brain
+
+<p align="center">
+  <img src="docs/skill_tree.png" width="90%" alt="Skill tree with learning path to Dijkstra">
 </p>
 
 ## 🏋️ Practice tracking
@@ -112,6 +119,9 @@ step1_single_agent.py  Step 1: one agent + tools (the tutor)
 step2_supervisor.py    Step 2: supervisor + tutor + quiz maker
 step3_coach_crew.py    Step 3: + coach with long-term memory (full crew)
 coach.py               Coach agent and its 5 tools
+brain.py               Shared brain: mastery, misconceptions, learning log, unlocks, paths
+skill_tree.py          25 DSA concepts and their prerequisites (a DAG)
+brain_demo.py          Watch the shared brain work, no API key needed
 progress_db.py         SQLite memory: problems, progress, history, chart
 problem_bank.py        190 problems in 19 patterns (edit freely)
 viz/                   Step-by-step drawings for 15 algorithms
@@ -125,6 +135,7 @@ LangGraph · LangChain · Groq (gpt-oss-120b) · SQLite · Streamlit · NetworkX
 
 ## 🗺️ Roadmap
 
+- [ ] Agents use the shared brain: quiz maker grades answers and writes misconceptions, tutor targets them, coach picks problems for weak concepts
 - [ ] Human-in-the-loop: hand a confused student over to the teacher with `interrupt()`
 - [ ] More visualizations: trees, tries, dynamic programming tables
 - [ ] Streaks and spaced repetition for the "revisit" problems

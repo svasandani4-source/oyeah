@@ -19,6 +19,7 @@ from problem_bank import TOPICS
 DB_PATH = os.getenv("PROGRESS_DB", os.path.join(os.path.dirname(os.path.abspath(__file__)), "progress.db"))
 STATUSES = ("solved", "attempted", "revisit")
 DIFF_ORDER = {"Easy": 0, "Medium": 1, "Hard": 2}
+_SEEDED = set()
 
 
 def connect():
@@ -35,11 +36,13 @@ def connect():
         CREATE TABLE IF NOT EXISTS history (
             id INTEGER PRIMARY KEY, problem_id INTEGER, status TEXT, at TEXT);
     """)
-    for topic, items in TOPICS.items():  # add bank problems (ignores ones already there)
-        for pos, (platform, title, diff, url) in enumerate(items):
-            con.execute("INSERT OR IGNORE INTO problems (topic, position, platform, title, difficulty, url)"
-                        " VALUES (?, ?, ?, ?, ?, ?)", (topic, pos, platform, title, diff, url))
-    con.commit()
+    if DB_PATH not in _SEEDED:  # add bank problems once per run (ignores ones already there)
+        for topic, items in TOPICS.items():
+            for pos, (platform, title, diff, url) in enumerate(items):
+                con.execute("INSERT OR IGNORE INTO problems (topic, position, platform, title, difficulty, url)"
+                            " VALUES (?, ?, ?, ?, ?, ?)", (topic, pos, platform, title, diff, url))
+        con.commit()
+        _SEEDED.add(DB_PATH)
     return con
 
 
