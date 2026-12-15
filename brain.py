@@ -28,6 +28,8 @@ UNLOCK_AT = 0.6      # prerequisites need this much mastery to unlock a concept
 MASTERED_AT = 0.8    # counts as "mastered"
 PRACTICE_TARGET = 12  # practice points for 100% (e.g. 2 easy + 3 medium + 1 hard = 11)
 QUIZ_RATE = 0.3      # how fast quiz answers move the quiz score
+ESCALATE_REPEAT = 2  # the SAME mistake seen this often -> ask the teacher
+ESCALATE_WRONG = 3   # or this many wrong quiz answers on one concept since the teacher last helped
 POINTS = {"Easy": 1, "Medium": 2, "Hard": 3}
 
 
@@ -44,8 +46,19 @@ def connect():
             status TEXT DEFAULT 'open', source TEXT, created TEXT, updated TEXT);
         CREATE TABLE IF NOT EXISTS brain_log (
             id INTEGER PRIMARY KEY, at TEXT, agent TEXT, concept TEXT, kind TEXT, detail TEXT);
+        CREATE TABLE IF NOT EXISTS teacher_notes (
+            id INTEGER PRIMARY KEY, concept TEXT, note TEXT, teacher TEXT, at TEXT);
     """)
+    _add_column(con, "misconceptions", "escalated", "INTEGER DEFAULT 0")
+    _add_column(con, "quiz_scores", "wrong_since_teacher", "INTEGER DEFAULT 0")
     return con
+
+
+def _add_column(con, table, column, kind):
+    """Older progress.db files don't have the new columns yet - add them once."""
+    if column not in [r["name"] for r in con.execute(f"PRAGMA table_info({table})")]:
+        con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+        con.commit()
 
 
 def _now():
@@ -181,6 +194,9 @@ def record_quiz(concept, correct, question="", agent="quiz_maker"):
                 "ON CONFLICT(concept) DO UPDATE SET score=excluded.score, attempts=excluded.attempts, "
                 "correct=excluded.correct, updated=excluded.updated",
                 (c, score, attempts + 1, right + (1 if correct else 0), _now()))
+    if not correct:
+        con.execute("UPDATE quiz_scores SET wrong_since_teacher = COALESCE(wrong_since_teacher, 0) + 1 "
+                    "WHERE concept=?", (c,))
     log(agent, c, "quiz_correct" if correct else "quiz_wrong", question, con)
     con.commit()
     m = skill_tree()[c]["mastery"]
@@ -251,12 +267,15 @@ def learning_path(goal):
 
 
 def next_concepts(limit=3):
-    """What to learn next: unlocked concepts that are not mastered, most advanced progress first,
-    then in topological order."""
+    """What to learn next: concepts with open mistakes, then ones you are learning, then new
+    unlocked ones (in topological order)."""
     tree = skill_tree()
     order = topo_order()
-    cands = [c for c in order if tree[c]["unlocked"] and tree[c]["status"] != "mastered"]
-    cands.sort(key=lambda c: (tree[c]["status"] != "learning", -tree[c]["mastery"], order.index(c)))
+    cands = [c for c in order if tree[c]["status"] != "mastered"
+             and (tree[c]["unlocked"] or tree[c]["open_misconceptions"])]
+    # open mistakes first, then what you are already learning, then new unlocked concepts
+    cands.sort(key=lambda c: (-tree[c]["open_misconceptions"], tree[c]["status"] != "learning",
+                              -tree[c]["mastery"], order.index(c)))
     return cands[:limit]
 
 
@@ -286,6 +305,10 @@ def profile_text(focus=None):
         locked = [p for p in v["prereqs"] if tree[p]["mastery"] < UNLOCK_AT]
         lines.append(f"Focus concept {f}: mastery {v['mastery']:.0%}, status {v['status']}"
                      + (f", missing prerequisites: {', '.join(locked)}" if locked else ""))
+    notes = teacher_notes(f, 3) if f else teacher_notes(None, 2)
+    if notes:
+        lines.append("Notes from the human TEACHER (follow their way of explaining!):")
+        lines += [f"  [{n['concept']}] {n['note']}" for n in notes]
     return "\n".join(lines)
 
 
@@ -352,3 +375,125 @@ def draw_skill_tree(out_dir="outputs", highlight_path=None):
     fig.savefig(out)
     plt.close(fig)
     return out
+
+
+# ---------------------------------------------------------------------------
+# The open quiz (its answer key waits here until the student answers)
+# ---------------------------------------------------------------------------
+def save_quiz(quiz):
+    import json
+    con = connect()
+    con.execute("CREATE TABLE IF NOT EXISTS pending_quiz (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT, created TEXT)")
+    con.execute("INSERT OR REPLACE INTO pending_quiz (id, data, created) VALUES (1, ?, ?)", (json.dumps(quiz), _now()))
+    con.commit()
+
+
+def pending_quiz():
+    import json
+    con = connect()
+    con.execute("CREATE TABLE IF NOT EXISTS pending_quiz (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT, created TEXT)")
+    row = con.execute("SELECT data FROM pending_quiz WHERE id = 1").fetchone()
+    return json.loads(row["data"]) if row else None
+
+
+def clear_quiz():
+    pending_quiz()  # makes sure the table exists
+    con = connect()
+    con.execute("DELETE FROM pending_quiz WHERE id = 1")
+    con.commit()
+
+
+# ---------------------------------------------------------------------------
+# Teacher handover: when should a human help, and what did they say?
+# ---------------------------------------------------------------------------
+def needs_teacher():
+    """Concepts where the student is stuck: the same mistake seen ESCALATE_REPEAT times, or
+    ESCALATE_WRONG wrong quiz answers since the teacher last helped. Most urgent first."""
+    con = connect()
+    cases = {}
+    for r in con.execute("SELECT * FROM misconceptions WHERE status='open' AND COALESCE(escalated,0)=0 "
+                         "AND count >= ? ORDER BY count DESC", (ESCALATE_REPEAT,)):
+        cases.setdefault(r["concept"], f"made the same mistake {r['count']}x: {r['text']}")
+    for r in con.execute("SELECT * FROM quiz_scores WHERE COALESCE(wrong_since_teacher,0) >= ?", (ESCALATE_WRONG,)):
+        cases.setdefault(r["concept"], f"{r['wrong_since_teacher']} wrong quiz answers on {r['concept']}")
+    return [{"concept": c, "reason": why} for c, why in cases.items()]
+
+
+def teacher_case(concept, reason="The student asked for the teacher"):
+    """Everything the teacher needs to see, in one small dict (shown when the crew pauses)."""
+    c = find_concept(concept) if concept else None
+    con = connect()
+    if c:
+        wrong = list(dict.fromkeys(r["detail"] for r in con.execute(  # newest first, no duplicates
+            "SELECT detail FROM brain_log WHERE concept=? AND kind='quiz_wrong' ORDER BY id DESC LIMIT 10", (c,))))[:5]
+        mistakes = [f"{m['text']} (seen {m['count']}x)" for m in misconceptions(c)]
+        mastery = skill_tree()[c]["mastery"]
+    else:
+        wrong, mistakes, mastery = [], [], None
+    return {"concept": c or "general", "reason": reason, "mastery": mastery,
+            "mistakes": mistakes, "wrong_questions": wrong}
+
+
+def record_teacher_help(concept, note, teacher="teacher"):
+    """Save the teacher's message and calm the triggers, so the same case doesn't pause again."""
+    c = find_concept(concept) if concept else None
+    con = connect()
+    if note.strip():
+        con.execute("INSERT INTO teacher_notes (concept, note, teacher, at) VALUES (?, ?, ?, ?)",
+                    (c or "general", note.strip(), teacher, _now()))
+    if c:
+        con.execute("UPDATE misconceptions SET escalated=1 WHERE concept=? AND status='open'", (c,))
+        con.execute("UPDATE quiz_scores SET wrong_since_teacher=0 WHERE concept=?", (c,))
+    log(teacher, c, "teacher_note" if note.strip() else "teacher_skipped", note.strip()[:200], con)
+    con.commit()
+
+
+def teacher_notes(concept=None, limit=5):
+    con = connect()
+    if concept:
+        c = find_concept(concept)
+        rows = con.execute("SELECT * FROM teacher_notes WHERE concept=? ORDER BY id DESC LIMIT ?", (c, limit))
+    else:
+        rows = con.execute("SELECT * FROM teacher_notes ORDER BY id DESC LIMIT ?", (limit,))
+    return [dict(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Small saved state between messages (e.g. the "think it through" conversation)
+# ---------------------------------------------------------------------------
+def kv_set(key, value):
+    import json
+    con = connect()
+    con.execute("CREATE TABLE IF NOT EXISTS state_kv (key TEXT PRIMARY KEY, data TEXT, at TEXT)")
+    con.execute("INSERT OR REPLACE INTO state_kv (key, data, at) VALUES (?, ?, ?)", (key, json.dumps(value), _now()))
+    con.commit()
+
+
+def kv_get(key):
+    import json
+    con = connect()
+    con.execute("CREATE TABLE IF NOT EXISTS state_kv (key TEXT PRIMARY KEY, data TEXT, at TEXT)")
+    row = con.execute("SELECT data FROM state_kv WHERE key=?", (key,)).fetchone()
+    return json.loads(row["data"]) if row else None
+
+
+def kv_del(key):
+    kv_get(key)  # makes sure the table exists
+    con = connect()
+    con.execute("DELETE FROM state_kv WHERE key=?", (key,))
+    con.commit()
+
+
+def mark_handled(concept, agent="reflection"):
+    """The repeated mistake on this concept was worked through: don't trigger again right away."""
+    c = find_concept(concept)
+    if not c:
+        return
+    con = connect()
+    con.execute("UPDATE misconceptions SET escalated=1 WHERE concept=? AND status='open'", (c,))
+    con.execute("UPDATE quiz_scores SET wrong_since_teacher=0 WHERE concept=?", (c,))
+    log(agent, c, "worked_through", "", con)
+    con.commit()
+
+
+stuck_concepts = needs_teacher  # same rule, clearer name for the reflection loop
