@@ -51,7 +51,62 @@ def progress_chart() -> str:
     return f"Saved chart: {db.chart()}"
 
 
-COACH_TOOLS = [mark_problem, undo_problem, show_progress, suggest_next, progress_chart]
+@tool
+def weak_spots(count: int = 3) -> str:
+    """Find the student's weakest concepts in the shared brain (open mistakes first, then low
+    mastery) and suggest practice problems for the weakest one. Use for "what are my weak spots",
+    "what should I practice to improve", or when the student keeps making mistakes."""
+    import brain
+    tree = brain.skill_tree()
+    from skill_tree import CONCEPTS
+    mis = brain.misconceptions()
+    # open mistakes first, then concepts you are learning, then unlocked ones you haven't started
+    started = [c for c, v in tree.items()
+               if v["open_misconceptions"] or v["status"] == "learning" or (v["status"] == "ready" and v["unlocked"])]
+    ranked = sorted(started, key=lambda c: (-tree[c]["open_misconceptions"],
+                                            tree[c]["status"] != "learning", tree[c]["mastery"]))
+    if not ranked:
+        return "No weak spots found yet - solve some problems or take a quiz first."
+    lines = ["Weakest concepts:"]
+    for c in ranked[:max(1, int(count))]:
+        notes = [m["text"] for m in mis if m["concept"] == c]
+        lines.append(f"- {c}: mastery {tree[c]['mastery']:.0%}" + (f", open mistakes: {'; '.join(notes)}" if notes else ""))
+    topic = CONCEPTS[ranked[0]][1]
+    if topic:
+        lines.append("")
+        lines.append(db.next_problems(topic, 3))
+    return "\n".join(lines)
+
+
+@tool
+def learning_path(goal: str) -> str:
+    """The shortest learning path to a goal concept, e.g. "Dijkstra" or "DP 2D": every prerequisite
+    the student has not mastered yet, in the right order (topological sort of the skill tree)."""
+    import brain
+    try:
+        path = brain.learning_path(goal)
+    except ValueError as err:
+        return str(err)
+    tree = brain.skill_tree()
+    return "Learning path: " + " -> ".join(f"{c} ({tree[c]['mastery']:.0%})" for c in path)
+
+
+@tool
+def skill_tree_picture(goal: str = "") -> str:
+    """Draw the student's skill tree (mastery per concept, locked/unlocked). Optional goal: highlight
+    the learning path to that concept."""
+    import brain
+    path = None
+    if goal.strip():
+        try:
+            path = brain.learning_path(goal)
+        except ValueError as err:
+            return str(err)
+    return f"Saved chart: {brain.draw_skill_tree(highlight_path=path)}"
+
+
+COACH_TOOLS = [mark_problem, undo_problem, show_progress, suggest_next, progress_chart,
+               weak_spots, learning_path, skill_tree_picture]
 
 COACH_PROMPT = (
     "You are a friendly DSA practice coach. The student practices LeetCode and GFG problems, "
@@ -61,7 +116,10 @@ COACH_PROMPT = (
     "- When the student says they solved/tried/want to redo problems, call mark_problem once per problem.\n"
     "- If a tool says a name matches several problems, ask the student which one.\n"
     "- After saving, briefly cheer them on and, if useful, call suggest_next.\n"
-    "- Keep answers short. Always include the links of suggested problems."
+    "- Keep answers short. Always include the links of suggested problems.\n"
+    "- The STUDENT PROFILE below (if given) comes from the shared brain that all agents use. "
+    "Prefer problems that train weak concepts and open mistakes. For 'weak spots' use weak_spots, "
+    "for 'how do I get to X' use learning_path, for 'show my skill tree' use skill_tree_picture."
 )
 
 
@@ -69,11 +127,13 @@ class CoachState(TypedDict):
     messages: Annotated[list, add_messages]
 
 
-def build_coach(llm):
+def build_coach(llm, context=None):
+    """context: optional function state -> extra text for the coach's prompt (the shared brain)."""
     llm_with_tools = llm.bind_tools(COACH_TOOLS)
 
     def coach(state: CoachState):
-        return {"messages": [llm_with_tools.invoke([SystemMessage(COACH_PROMPT)] + state["messages"])]}
+        prompt = COACH_PROMPT + ("\n\n" + context(state) if context else "")
+        return {"messages": [llm_with_tools.invoke([SystemMessage(prompt)] + state["messages"])]}
 
     builder = StateGraph(CoachState)
     builder.add_node("coach", coach)

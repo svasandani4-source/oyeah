@@ -149,11 +149,14 @@ SYSTEM_PROMPT = (
 # ---------------------------------------------------------------------------
 # 4) NODE: a plain Python function  state in -> state update out
 # ---------------------------------------------------------------------------
-def make_tutor(llm):
+def make_tutor(llm, context=None):
     llm_with_tools = llm.bind_tools(TOOLS)  # tells the LLM which tools exist
 
     def tutor(state: State):
-        reply = llm_with_tools.invoke([SystemMessage(SYSTEM_PROMPT)] + state["messages"])
+        prompt = SYSTEM_PROMPT
+        if context:  # Step 5: extra knowledge about the student (the shared brain)
+            prompt += "\n\n" + context(state)
+        reply = llm_with_tools.invoke([SystemMessage(prompt)] + state["messages"])
         return {"messages": [reply]}
 
     return tutor
@@ -162,9 +165,10 @@ def make_tutor(llm):
 # ---------------------------------------------------------------------------
 # 5) GRAPH: nodes + edges  (yes, a real graph, like in your course)
 # ---------------------------------------------------------------------------
-def build_graph(llm):
+def build_graph(llm, context=None):
+    """context: optional function state -> extra text for the tutor's prompt."""
     builder = StateGraph(State)
-    builder.add_node("tutor", make_tutor(llm))
+    builder.add_node("tutor", make_tutor(llm, context))
     builder.add_node("tools", ToolNode(TOOLS))  # runs whatever tool the LLM asked for
 
     builder.add_edge(START, "tutor")

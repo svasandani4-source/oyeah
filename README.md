@@ -16,6 +16,8 @@ A supervisor agent sends every question to the right specialist: a **tutor** tha
 - 🏋️ **Practice coach**: 190 problems in 19 DSA patterns (10 per pattern, easy → hard), with progress tracking
 - 🧠 **Two kinds of memory**: the chat remembers the conversation; your solved problems are saved forever in SQLite
 - 🌳 **Shared brain (blackboard architecture)**: one student model that every agent reads and writes - a **skill tree** of 25 concepts with mastery scores, a **misconception notebook** ("thinks Dijkstra works with negative weights") and a **learning log**. Concepts unlock with **topological sort** over their prerequisites - the app uses DSA to teach DSA
+- 👩‍🏫 **Teacher handover (human in the loop)**: when a student makes the same mistake twice (or asks for the teacher), the crew **pauses** with LangGraph's `interrupt()` and shows the teacher the case. The teacher's message is delivered, saved in the shared brain, and the tutor explains it the teacher's way from then on
+- 🔁 **The agents learn about you together**: the quiz maker grades your answers (in code, not by the LLM) and saves each mistake; the tutor reads your mistakes and addresses them next time; the coach picks problems for your weak concepts
 - 📝 **Quiz maker**: multiple-choice questions on whatever you just learned
 - 🛡️ **Teaches edge cases**: detects cycles in topological sort, warns when Dijkstra meets negative weights
 - 🖥️ **Streamlit web app**: chat, inline animations, a clickable problem tracker, and live progress
@@ -94,7 +96,9 @@ Run the web app:
 streamlit run app.py
 ```
 
-Or the terminal version: `python step3_coach_crew.py`
+Or the terminal version: `python step5_brain_crew.py`
+
+Want to see the shared brain without an API key? `python brain_demo.py`
 
 > Other models work too: set `MODEL`, e.g. `MODEL=anthropic:claude-sonnet-5-5` (with `pip install langchain-anthropic` and your own API key).
 
@@ -106,6 +110,11 @@ Visualize Dijkstra from A to F
 Show binary search for 23 in 4, 8, 15, 16, 23, 42
 Visualize topological sort for A->B, B->C, C->A
 Explain DFS simply and then quiz me
+Quiz me on Dijkstra          (then answer: 1-A, 2-B, 3-C)
+Explain Dijkstra again       (the tutor now knows your mistake)
+What are my weak spots?
+How do I get to MST?
+I want to ask my teacher about recursion   (the crew pauses for the teacher)
 I solved Two Sum, Valid Anagram and Number of Islands
 What should I practice next?
 Draw my progress chart
@@ -117,7 +126,9 @@ Draw my progress chart
 app.py                 Streamlit web app (chat + problem tracker)
 step1_single_agent.py  Step 1: one agent + tools (the tutor)
 step2_supervisor.py    Step 2: supervisor + tutor + quiz maker
-step3_coach_crew.py    Step 3: + coach with long-term memory (full crew)
+step3_coach_crew.py    Step 3: + coach with long-term memory
+step5_brain_crew.py    Step 5: all agents share one brain (the full crew)
+quiz.py                Quiz maker: structured quizzes, grading in code
 coach.py               Coach agent and its 5 tools
 brain.py               Shared brain: mastery, misconceptions, learning log, unlocks, paths
 skill_tree.py          25 DSA concepts and their prerequisites (a DAG)
@@ -135,7 +146,5 @@ LangGraph · LangChain · Groq (gpt-oss-120b) · SQLite · Streamlit · NetworkX
 
 ## 🗺️ Roadmap
 
-- [ ] Agents use the shared brain: quiz maker grades answers and writes misconceptions, tutor targets them, coach picks problems for weak concepts
-- [ ] Human-in-the-loop: hand a confused student over to the teacher with `interrupt()`
 - [ ] More visualizations: trees, tries, dynamic programming tables
 - [ ] Streaks and spaced repetition for the "revisit" problems
