@@ -29,6 +29,7 @@ AGENTS = {
     "tutor": ("🧑‍🏫", "Tutor"),
     "coach": ("🏋️", "Coach"),
     "quiz_maker": ("📝", "Quiz maker"),
+    "teacher": ("👩‍🏫", "Your teacher"),
 }
 IMAGE_RE = re.compile(r"Saved (animation|chart|final picture): (\S+)")
 
@@ -39,7 +40,7 @@ IMAGE_RE = re.compile(r"Saved (animation|chart|final picture): (\S+)")
 @st.cache_resource(show_spinner="Starting the agents...")
 def get_crew(model, _key_hint):
     from langchain.chat_models import init_chat_model
-    from step3_coach_crew import build_crew
+    from step5_brain_crew import build_crew  # the crew that shares one brain
     llm = init_chat_model(model, temperature=0)
     return build_crew(llm)
 
@@ -109,10 +110,13 @@ with st.sidebar:
         st.caption(f"{t}: {v['solved']}/{v['total']}")
         st.progress(v["solved"] / v["total"])
 
+    if st.session_state.get("teacher_case"):
+        st.warning("👩‍🏫 A student needs the teacher - see the chat")
     st.divider()
     if st.button("🗑️ New conversation", width="stretch"):
         st.session_state.thread_id = str(uuid.uuid4())
         st.session_state.chat = []
+        st.session_state.teacher_case = None
         st.rerun()
 
 
@@ -135,18 +139,26 @@ def render_message(m):
             show_image(path)
 
 
-def run_crew(question):
+def run_crew(question=None, resume=None):
+    """Run the crew for a new question, or RESUME it after the teacher answered (resume=dict)."""
     from langchain_core.messages import HumanMessage
+    from langgraph.types import Command
 
     crew = get_crew(model, bool(os.getenv("GROQ_API_KEY")))
     config = {"configurable": {"thread_id": st.session_state.thread_id}}
-    inputs = {"messages": [HumanMessage(question)], "turn_steps": 0}
+    if resume is not None:
+        inputs = Command(resume=resume)
+    else:
+        inputs = {"messages": [HumanMessage(question)], "turn_steps": 0}
     answers, images, steps = [], {}, []
 
     with st.status("The crew is working...", expanded=True) as status:
         for namespace, update in crew.stream(inputs, config, stream_mode="updates", subgraphs=True):
             for node, data in update.items():
-                if not namespace:  # top-level graph
+                if node == "__interrupt__":  # the crew PAUSED and waits for the teacher
+                    st.session_state.teacher_case = data[0].value
+                    line = "⏸️ **Paused** - the crew is waiting for the teacher"
+                elif not namespace:  # top-level graph
                     if node == "supervisor":
                         line = f"🧭 **Supervisor** → `{data['next']}` — {data['reason']}"
                     elif node in AGENTS:
@@ -169,7 +181,8 @@ def run_crew(question):
                         continue
                 steps.append(line)
                 st.markdown(line, unsafe_allow_html=True)
-        status.update(label=f"Done - {len(steps)} steps", state="complete", expanded=False)
+        label = "Waiting for the teacher" if st.session_state.get("teacher_case") else f"Done - {len(steps)} steps"
+        status.update(label=label, state="complete", expanded=False)
 
     for i, (agent, text) in enumerate(answers):
         st.session_state.chat.append(dict(role="assistant", agent=agent, content=text,
@@ -177,15 +190,52 @@ def run_crew(question):
                                           steps=steps if i == 0 else []))
 
 
+def teacher_panel():
+    """Human in the loop: shown while the crew is paused at interrupt()."""
+    case = st.session_state.teacher_case
+    with st.container(border=True):
+        st.markdown(f"### 👩‍🏫 Teacher needed: {case['concept']}")
+        st.caption("The crew is paused (LangGraph interrupt). In a real class this panel would go to the "
+                   "teacher's screen - here you play the teacher.")
+        st.markdown(f"**Why:** {case['reason']}")
+        if case.get("mastery") is not None:
+            st.markdown(f"**Mastery:** {case['mastery']:.0%}")
+        for m in case.get("mistakes", []):
+            st.markdown(f"- 🐞 {m}")
+        for q in case.get("wrong_questions", []):
+            st.markdown(f"- ❌ answered wrong: _{q}_")
+        if case.get("student_said"):
+            st.markdown(f"**Student said:** {case['student_said']}")
+        note = st.text_area("Your message to the student", key="teacher_note",
+                            placeholder="Explain it your way - the tutor will reuse your explanation later.")
+        c1, c2 = st.columns(2)
+        send = c1.button("Send to student", type="primary", width="stretch")
+        skip = c2.button("Skip for now", width="stretch")
+    if send or skip:
+        if send and not note.strip():
+            st.error("Write a message first, or press Skip.")
+            return
+        st.session_state.teacher_case = None
+        try:
+            run_crew(resume={"note": note.strip() if send else ""})
+        except Exception as err:
+            st.error(f"{type(err).__name__}: {err}")
+            return
+        st.rerun()
+
+
 def chat_page():
     st.header("💬 Ask the crew")
     if not st.session_state.chat:
-        st.info("Try: **Visualize Dijkstra from A to F** · **Explain BFS and quiz me** · "
-                "**I solved Two Sum and Valid Anagram** · **What should I practice next?** · "
-                "**Draw my progress chart**")
+        st.info("Try: **Visualize Dijkstra from A to F** · **Quiz me on Dijkstra** (then answer like "
+                "`1-A, 2-C, 3-B`) · **What are my weak spots?** · **How do I get to MST?** · "
+                "**I solved Two Sum and Valid Anagram** · **Show my skill tree**")
     for m in st.session_state.chat:
         render_message(m)
 
+    if st.session_state.get("teacher_case"):
+        teacher_panel()  # the crew is paused: the teacher must answer before the chat goes on
+        return
     question = st.chat_input("Ask about an algorithm, or tell the coach what you solved...")
     if question:
         if not os.getenv("GROQ_API_KEY") and model.startswith("groq:"):
@@ -193,6 +243,7 @@ def chat_page():
             return
         st.session_state.chat.append(dict(role="user", content=question))
         render_message(st.session_state.chat[-1])
+        st.session_state.teacher_case = None
         try:
             run_crew(question)
         except Exception as err:  # rate limits, wrong model name, network...
@@ -307,6 +358,13 @@ def skill_tree_page():
         "Mastery": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d%%"),
         "Practice": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d%%"),
     })
+
+    notes = brain.teacher_notes(limit=5)
+    if notes:
+        st.subheader("👩‍🏫 Teacher's notes (the tutor reuses these)")
+        for n in notes:
+            st.markdown(f"**{n['concept']}**: {n['note']}  \n<small>{n['at'].replace('T', ' ')}</small>",
+                        unsafe_allow_html=True)
 
     log = brain.recent_log(10)
     if log:
